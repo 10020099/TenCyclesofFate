@@ -21,10 +21,17 @@
         <!-- Login View -->
         <div id="login-view" class="view active">
             <h1>浮生十梦</h1>
-            <p>此乃试炼之地，请先表明身份。</p>
+            <p>此乃试炼之地。新来者可创建身份，旧玩家可使用恢复密钥继续存档。</p>
             <div id="login-form">
-                <input type="text" id="login-key-input" placeholder="输入你的专属密钥..." autocomplete="off">
-                <button class="login-button" id="login-button">踏入轮回</button>
+                <input type="password" id="login-key-input" placeholder="粘贴恢复密钥..." autocomplete="off">
+                <button class="login-button" id="login-button">使用恢复密钥</button>
+                <button class="login-button" id="create-account-button" type="button">创建新身份</button>
+            </div>
+            <div id="recovery-key-panel" class="hidden">
+                <p>请立即保存此恢复密钥。它只显示这一次；丢失后无法找回。</p>
+                <code id="recovery-key"></code>
+                <button class="login-button" id="copy-recovery-key-button" type="button">复制恢复密钥</button>
+                <button class="login-button" id="enter-game-button" type="button">我已保存，进入游戏</button>
             </div>
             <p id="login-error" class="error-message"></p>
         </div>
@@ -34,7 +41,8 @@
             <header id="game-header">
                 <h1>浮生一梦</h1>
                 <div id="game-status">
-                    <span>剩余机缘: <span id="opportunities">10</span></span>
+                    <span class="opportunity-counter">剩余机缘: <span id="opportunities">10</span></span>
+                    <button id="guide-header-button" class="header-button guide-header-button hidden" type="button">📖 手册</button>
                     <button id="fullscreen-button" class="header-button" title="全屏模式">⛶</button>
                     <button id="logout-button" class="header-button">登出</button>
                 </div>
@@ -44,8 +52,14 @@
                 <!-- Character status will be rendered here -->
                 <p>【人物业力】</p>
                 <div id="character-status"></div>
-                <!-- 修改器按钮（仅在修改器激活时显示） -->
-                <button id="modifier-toggle-button" class="modifier-btn hidden">🔧 修改器</button>
+                <div class="side-panel-tools hidden" id="modifier-entry">
+                    <button id="guide-toggle-button" class="guide-toggle-button" type="button">
+                        <span class="guide-book-icon" aria-hidden="true">册</span>
+                        <span><strong>浮生手册 · 修改器</strong><small>角色调整 · 便捷游玩</small></span>
+                        <span class="guide-arrow" aria-hidden="true">↗</span>
+                    </button>
+                    <span id="modifier-mode-badge" class="modifier-mode-badge hidden">⚒ 测试模式已开启</span>
+                </div>
             </aside>
 
             <main id="main-content">
@@ -56,8 +70,8 @@
 
             <footer id="action-area">
                 <div class="action-input-row">
-                    <input type="text" id="action-input" placeholder="汝欲何为..." disabled>
-                    <button id="action-button" disabled>定</button>
+                    <input type="text" id="action-input" placeholder="写下你想做的事，例如：我先观察四周……" disabled>
+                    <button id="action-button" disabled>发送</button>
                 </div>
                 <button id="start-trial-button" class="hidden">开启下一次试炼</button>
             </footer>
@@ -83,52 +97,105 @@
             </div>
         </div>
 
-        <!-- 修改器面板 -->
-        <div id="modifier-panel" class="hidden">
-            <div class="modifier-panel-header">
-                <h3>🔧 修改器面板</h3>
-                <button id="modifier-close" class="modifier-close-btn">×</button>
-            </div>
-            <div class="modifier-panel-body">
-                <div class="modifier-field">
-                    <label for="mod-opportunities">剩余机缘</label>
-                    <input type="number" id="mod-opportunities" min="0" max="999">
+        <!-- 新手友好的游玩手册；测试后门功能仅在测试模式开启后显示 -->
+        <div id="modifier-panel" class="guide-overlay hidden" aria-hidden="true">
+            <section class="guide-dialog" role="dialog" aria-modal="true" aria-labelledby="guide-title">
+                <header class="guide-header">
+                    <div class="guide-heading">
+                        <span class="guide-kicker">入梦指引 · 初心者亦可读</span>
+                        <h2 id="guide-title">浮生手册 · 修改器</h2>
+                        <p>不必懂术语，像讲故事一样说出你想做的事。</p>
+                    </div>
+                    <button id="modifier-close" class="guide-close" type="button" aria-label="关闭游玩手册">×</button>
+                </header>
+
+                <div class="guide-content">
+                    <section class="guide-status-card" aria-live="polite">
+                        <div class="guide-status-topline">
+                            <span class="guide-section-eyebrow">此刻命途</span>
+                            <span id="guide-phase" class="guide-phase-pill">静候天命</span>
+                        </div>
+                        <div class="guide-metrics">
+                            <div class="guide-metric"><span>剩余机缘</span><strong id="guide-opportunities">10</strong></div>
+                            <div class="guide-metric"><span>当前角色</span><strong id="guide-character">尚未入梦</strong></div>
+                            <div class="guide-metric"><span>随身灵石</span><strong id="guide-spirit-stones">—</strong></div>
+                        </div>
+                        <p id="guide-status-hint" class="guide-status-hint">每一梦都是新的故事；已有梦境会自动保存，可随时接续。</p>
+                    </section>
+
+                    <section class="guide-section guide-start-section">
+                        <div>
+                            <span class="guide-section-eyebrow">下一步</span>
+                            <h3 id="guide-next-title">准备好时，开启第一场梦</h3>
+                            <p id="guide-next-copy">开启新一世会消耗一道机缘；进入之后，你就可以自由描述行动。</p>
+                        </div>
+                        <button id="guide-start-button" class="guide-primary-action" type="button">开始第一次试炼 <span aria-hidden="true">→</span></button>
+                    </section>
+
+                    <section id="guide-quick-actions-section" class="guide-section">
+                        <div class="guide-section-heading">
+                            <span class="guide-section-eyebrow">不知道怎么开口？</span>
+                            <h3>选一句作为灵感</h3>
+                        </div>
+                        <p class="guide-muted-copy">点击后会填入下方输入框，你可以修改，再决定是否发送。</p>
+                        <div class="guide-quick-actions">
+                            <button class="guide-quick-action" type="button" data-guide-action="我先观察四周，留意安全的道路、异常的动静与可能的危险。"><span>◉</span><span><strong>观察四周</strong><small>先了解环境与危险</small></span><b>＋</b></button>
+                            <button class="guide-quick-action" type="button" data-guide-action="我检查自己的伤势、灵石、物品与眼下处境，确认接下来能做什么。"><span>◇</span><span><strong>看看自身状态</strong><small>检查伤势与随身物品</small></span><b>＋</b></button>
+                            <button class="guide-quick-action" type="button" data-guide-action="我谨慎地向附近的人询问此处是什么地方，以及眼下发生了什么。"><span>❞</span><span><strong>询问眼前之人</strong><small>了解人物与当前局势</small></span><b>＋</b></button>
+                            <button class="guide-quick-action" type="button" data-guide-action="我不急于冒险，先寻找一个安全的地方，思考下一步该如何行动。"><span>⌂</span><span><strong>谨慎安顿</strong><small>先稳住脚步，再作打算</small></span><b>＋</b></button>
+                        </div>
+                    </section>
+
+                    <details class="guide-rules">
+                        <summary><span><span class="guide-section-eyebrow">三条天规</span><strong>游戏怎么玩？</strong></span><span class="guide-details-mark" aria-hidden="true">＋</span></summary>
+                        <div class="guide-rule-list">
+                            <article><span class="guide-rule-number">一</span><div><strong>自由描述</strong><p>在输入框写下想做的事，普通话即可。关键行动需要判定时，系统会自动掷骰并继续故事。</p></div></article>
+                            <article><span class="guide-rule-number">二</span><div><strong>轮回有代价</strong><p>每开启一世消耗一道机缘；若此世身殒，本世积累会失去，已消耗的机缘不会返还。</p></div></article>
+                            <article><span class="guide-rule-number">三</span><div><strong>知足可归</strong><p>获得灵石后可选择“破碎虚空”结算；一旦成功带出灵石，当日试炼便结束。</p></div></article>
+                            <article><span class="guide-rule-number">存</span><div><strong>梦境会保存</strong><p>进度自动保存。登出或关闭页面不会删除存档；下次用恢复密钥登录即可继续。</p></div></article>
+                        </div>
+                    </details>
+
+                    <section id="modifier-tools" class="guide-section guide-dev-tools hidden">
+                        <div class="guide-section-heading">
+                            <span class="guide-section-eyebrow">仅供测试</span>
+                            <h3>命途校准工具</h3>
+                        </div>
+                        <p class="guide-warning">测试模式开启中：这里修改的内容会直接改变当前存档，并跳过反作弊检查。</p>
+                        <div class="guide-editor-grid">
+                            <div class="guide-field">
+                                <label for="mod-opportunities">剩余机缘</label>
+                                <input type="number" id="mod-opportunities" min="-10" max="999" inputmode="numeric">
+                                <small>可用次数；负数用于测试惩罚状态。</small>
+                            </div>
+                            <label class="guide-switch" for="mod-in-trial"><span><strong>正在轮回</strong><small>切换当前是否处于一世之中</small></span><input type="checkbox" id="mod-in-trial"></label>
+                            <label class="guide-switch" for="mod-daily-success"><span><strong>今日已结算</strong><small>开启后会结束当日试炼</small></span><input type="checkbox" id="mod-daily-success"></label>
+                            <label class="guide-switch" for="mod-punishment"><span><strong>清除待处理惩罚</strong><small>勾选后移除排队中的惩罚</small></span><input type="checkbox" id="mod-punishment"></label>
+                            <label class="guide-switch" for="mod-processing"><span><strong>解除卡住状态</strong><small>仅当存档错误停在处理中时使用</small></span><input type="checkbox" id="mod-processing"></label>
+                        </div>
+                        <section class="character-editor-section" aria-labelledby="character-editor-title">
+                            <div class="character-editor-heading">
+                                <div><span class="guide-section-eyebrow">此世档案</span><h3 id="character-editor-title">角色调整</h3></div>
+                                <button id="character-restore-health" class="character-tool-button" type="button">一键回满生命</button>
+                            </div>
+                            <p class="guide-muted-copy">直接填写名字、数值或物品，不需要懂代码。折叠的分组同样会保留。</p>
+                            <div id="character-editor" class="character-editor"></div>
+                            <div class="character-editor-actions">
+                                <button id="character-create" class="character-tool-button" type="button">创建角色资料</button>
+                                <button id="character-clear" class="character-tool-button character-tool-danger" type="button">清空角色资料</button>
+                            </div>
+                        </section>
+                        <p id="modifier-feedback" class="modifier-feedback" role="status" aria-live="polite"></p>
+                        <div class="guide-editor-actions">
+                            <button id="modifier-apply" class="guide-save-button" type="button">保存测试修改</button>
+                            <span>填写后点击保存，才会写入当前存档。</span>
+                        </div>
+                    </section>
                 </div>
-                <div class="modifier-field">
-                    <label for="mod-in-trial">
-                        <input type="checkbox" id="mod-in-trial">
-                        当前在试炼中
-                    </label>
-                </div>
-                <div class="modifier-field">
-                    <label for="mod-daily-success">
-                        <input type="checkbox" id="mod-daily-success">
-                        今日已完成
-                    </label>
-                </div>
-                <div class="modifier-field">
-                    <label for="mod-punishment">
-                        <input type="checkbox" id="mod-punishment">
-                        清除待处理惩罚
-                    </label>
-                </div>
-                <div class="modifier-field">
-                    <label for="mod-processing">
-                        <input type="checkbox" id="mod-processing">
-                        清除处理锁定
-                    </label>
-                </div>
-                <div class="modifier-field">
-                    <label for="mod-current-life">角色数据 (current_life JSON)</label>
-                    <textarea id="mod-current-life" rows="8" placeholder="角色不在试炼中时为空..."></textarea>
-                    <small style="color: #999;">编辑角色的灵石、属性等数据。请保持 JSON 格式正确。</small>
-                </div>
-                <div class="modifier-actions">
-                    <button id="modifier-apply" class="modifier-apply-btn">✅ 应用修改</button>
-                </div>
-            </div>
+            </section>
         </div>
     </div>
+    <script src="character-editor.js"></script>
     <script type="module" src="index.js"></script>
 </body>
 

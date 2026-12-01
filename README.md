@@ -1,162 +1,72 @@
 # 《浮生十梦》
 
-**《浮生十梦》** 是一款基于 Web 的沉浸式文字冒险游戏。玩家在游戏中扮演一个与命运博弈的角色，每天有十次机会进入不同的"梦境"（即生命轮回），体验由 AI 动态生成的、独一无二的人生故事。游戏的核心在于"知足"与"贪欲"之间的抉择：是见好就收，还是追求更高的回报但可能失去一切？
+《浮生十梦》是一款由大型语言模型驱动的沉浸式文字冒险游戏。玩家在每一世的选择、天命判定与“破碎虚空”的取舍，共同决定故事走向。
 
-> 本项目基于 [CassiopeiaCode/TenCyclesofFate](https://github.com/CassiopeiaCode/TenCyclesofFate) 进行本地化重构，移除了外部 OAuth 认证、直播观战、兑换码等在线功能，专注于纯粹的本地游玩体验。
+> 项目从 `CassiopeiaCode/TenCyclesofFate` 本地化重构而来。当前推荐后端已重写为 Go；旧 Python 后端保留在 `backend/app/` 作为迁移对照，不再是 `run.sh` 的默认启动路径。Docker 镜像及其 CI 暂未迁移到 Go。
 
-## ✨ 功能特性
+## 当前架构
 
-- **动态 AI 生成内容**: 每一次游戏体验都由大型语言模型（如 GPT）实时生成，确保了故事的独特性和不可预测性。
-- **实时交互**: 通过 WebSocket 实现前端与后端的实时通信，提供流畅的游戏体验。
-- **简易密钥登录**: 玩家自定义密钥即可登录，不同密钥区分不同用户，数据独立持久化。
-- **精美的前端界面**: 采用具有"江南园林"风格的 UI 设计，提供沉浸式的视觉体验。
-- **互动式判定系统**: 游戏中的关键行动可能触发"天命判定"。AI 会根据情境请求一次 D100 投骰，其"成功"、"失败"、"大成功"或"大失败"的结果将实时影响叙事走向。
-- **智能反作弊机制**: 内置一套基于 AI 的反作弊系统，识别并惩罚 Prompt 注入等作弊行为。
-- **数据持久化**: 游戏状态自动保存为 JSON 文件，应用重启后进度不丢失。
-- **容器化部署**: 提供 Dockerfile 和 GitHub Actions 自动构建流程，支持一键 Docker 部署。
+- **Go 后端**：标准库 HTTP/JSON、Gorilla WebSocket、SQLite（纯 Go 驱动）。页面、提示词均嵌入可执行文件。
+- **前端**：沿用原生 HTML/CSS/JavaScript；通过 `/api`、WebSocket 和 gzip JSON full-state 消息通信。
+- **状态存储**：`game_data/game.db`。服务端按玩家 ID 串行处理状态变更，存档以 SQLite upsert 持久化。
+- **AI**：调用 OpenAI Chat Completions 兼容接口，支持剧情、反作弊检查和可选图片生成。
 
-## 🛠️ 技术栈
+## 本地运行（Go）
 
-- **后端**:
-  - **框架**: FastAPI
-  - **Web 服务器**: Uvicorn
-  - **实时通信**: WebSockets
-  - **认证**: Cookie 密钥认证（无需第三方服务）
-  - **AI 集成**: OpenAI API（兼容任何 OpenAI 格式的 API）
-  - **依赖管理**: pip
+要求 Go 1.23 或更新版本，并配置兼容 OpenAI Chat Completions 的服务。
 
-- **前端**:
-  - **语言**: HTML, CSS, JavaScript (ESM)
-  - **库**:
-    - `marked.js`: 渲染 Markdown 格式的叙事文本
-    - `DOMPurify`: HTML 内容安全过滤
-    - `pako.js`: Gzip 解压缩 WebSocket 数据
-    - `fast-json-patch`: 增量状态更新
+1. 在 `backend/.env` 中设置模型参数（也可通过环境变量设置）：
 
-## 🚀 部署指南
+   ```dotenv
+   OPENAI_API_KEY="your_api_key"
+   OPENAI_BASE_URL="https://api.openai.com/v1"
+   OPENAI_MODEL="ZhipuAI/GLM-5.3-Flash"
+   OPENAI_MODEL_CHEAT_CHECK="ZhipuAI/GLM-5.3-Flash"
+   HOST="127.0.0.1"
+   PORT="8000"
+   # 可选：IMAGE_GEN_MODEL、IMAGE_GEN_BASE_URL、IMAGE_GEN_API_KEY
+   ```
 
-### 方式一：Docker 部署（推荐）
+2. 启动：
 
-#### 使用预构建镜像
+   ```sh
+   go run .
+   # 或
+   ./run.sh
+   ```
 
-```bash
-# 拉取最新镜像
-docker pull ghcr.io/10020099/tencyclesoffate:latest
+3. 浏览器打开 `http://127.0.0.1:8000`。新玩家点击“创建新身份”，先保存只展示一次的恢复密钥，再进入游戏。已有玩家粘贴恢复密钥继续登录。密钥由服务端使用安全随机源生成；数据库只保存 SHA-256 摘要，Cookie 为 HttpOnly。
 
-# 运行容器
-docker run -d \
-  --name tencyclesoffate \
-  -p 8000:8000 \
-  -v ./backend/.env:/app/backend/.env \
-  -v ./game_data:/app/game_data \
-  ghcr.io/10020099/tencyclesoffate:latest
+恢复密钥是 bearer credential：能拿到密钥的人就能登录对应存档，请勿公开或提交到仓库。若旧 Python 版 `game_data/sessions/` 或根目录 `game_data.json` 存在，Go 后端启动时会尝试导入并保留原文件；导入的老玩家仍可用原密钥登录。新版本存档写入 `game_data/game.db`。
+
+## 游戏行为与测试后门
+
+- 已有存档会继续保留并恢复；不会因为跨日登录自动清空。玩家可以自行决定何时继续游戏。
+- 修改器仅允许数据库中用户名**精确为 `god`** 的账号使用。`god` 必须在行动框发送 `/修改器` 后才出现整个面板及入口，再次发送会关闭。普通账号发送命令或直接伪造 WebSocket 修改请求均被服务端拒绝。
+- `god` 是服务端保留账号，普通注册不能申领此用户名。管理员在服务器本地执行 `go run . -create-god`，使用当前 `GAME_DATABASE` 创建账号并显示一次随机恢复密钥；重复执行不会重置既有密钥。用该密钥正常登录即可。旧存档中的角色姓名和模型输出都不能授予权限。
+- 角色资料通过文字框、数值框、开关、属性分组与物品列表编辑，支持新增/移除字段与列表项目、一键回满生命；不会展示原始 JSON。点击“保存测试修改”并收到服务端确认后才显示成功。
+- Go 版本不执行 Python 脚本。`backend/app/` 下的旧实现暂时保留以便核对提示词及迁移行为。
+
+## 开发验证
+
+```sh
+go test ./...
+go test -race ./...
+go vet ./...
+node --test scripts/*.test.cjs
 ```
 
-#### 本地构建
+当前测试覆盖密钥发放与验证、恢复登录、存档续用、gzip WebSocket 多连接、修改器后门、状态更新保护、AI JSON 解析、mock AI 驱动的开局/掷骰/结算，以及嵌入式页面。
 
-```bash
-# 构建镜像
-docker build -t tencyclesoffate .
+## 边界处理
 
-# 运行
-docker run -d \
-  --name tencyclesoffate \
-  -p 8000:8000 \
-  -v ./backend/.env:/app/backend/.env \
-  -v ./game_data:/app/game_data \
-  tencyclesoffate
-```
+- 角色表单单次保存支持最多 2 MiB；超限会提示，已填写的内容保留供调整。一般行动仍有独立长度限制。
+- 模型处理期间的重复行动立即拒绝，不隐式排队执行；刷新可读取已保存的进行中状态。
+- Cookie 失效后仍可创建新身份；注册、登录、登出、初始化统一校验请求来源。
+- AI 仅对暂时错误（408、429、5xx）及网络错误重试，401/403 等永久错误立即返回。
+- 中文长度粗估与 UTF-8 截断保持一致；图片接口在玩家状态锁外等待，过期图片不会覆盖新进度。
+- 结算后保留既有进度，不承诺跨日自动重置。
 
-> **挂载说明**：
-> - `-v ./backend/.env:/app/backend/.env` — 挂载配置文件（API 密钥等）
-> - `-v ./game_data:/app/game_data` — 挂载游戏存档目录，防止容器重启后数据丢失
+## 来源与许可
 
-### 方式二：直接运行
-
-#### 1. 环境准备
-
-- **Python 3.11+**
-- **Git**
-
-#### 2. 获取代码
-
-```bash
-git clone https://github.com/10020099/TenCyclesofFate.git
-cd TenCyclesofFate
-```
-
-#### 3. 安装依赖
-
-```bash
-pip install -r backend/requirements.txt
-```
-
-#### 4. 配置环境变量
-
-```bash
-cp backend/.env.example backend/.env
-```
-
-编辑 `backend/.env`，填入必要信息：
-
-```dotenv
-# 必填：你的 OpenAI API 密钥
-OPENAI_API_KEY="your_openai_api_key_here"
-
-# 如果使用第三方中转 API，修改此 URL
-OPENAI_BASE_URL="https://api.openai.com/v1"
-
-# 游戏内容生成模型
-OPENAI_MODEL="gpt-4o"
-
-# 反作弊检查模型（可用便宜的模型）
-OPENAI_MODEL_CHEAT_CHECK="gpt-3.5-turbo"
-```
-
-#### 5. 启动服务
-
-```bash
-# Linux/macOS
-python -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8000
-
-# 或使用提供的脚本
-chmod +x run.sh && ./run.sh
-```
-
-浏览器打开 `http://localhost:8000` 即可开始游戏。
-
-## 📁 项目结构
-
-```
-.
-├── backend/
-│   ├── .env.example        # 环境变量示例文件
-│   ├── requirements.txt    # Python 依赖
-│   └── app/
-│       ├── __init__.py
-│       ├── main.py         # FastAPI 应用主入口，路由定义
-│       ├── config.py       # Pydantic 配置模型
-│       ├── auth.py         # 密钥认证
-│       ├── game_logic.py   # 核心游戏逻辑 + 修改器系统
-│       ├── websocket_manager.py # WebSocket 连接管理
-│       ├── state_manager.py  # 游戏状态的保存与加载
-│       ├── openai_client.py # OpenAI API 客户端
-│       ├── cheat_check.py  # AI 反作弊检查
-│       └── prompts/        # AI 系统提示词
-│
-├── frontend/
-│   ├── index.html          # 主页面（登录 + 游戏 + 修改器面板）
-│   ├── index.css           # CSS 样式（江南园林主题）
-│   └── index.js            # 前端逻辑
-│
-├── Dockerfile              # Docker 镜像构建
-├── .dockerignore           # Docker 构建排除
-├── .github/workflows/      # CI/CD 自动构建
-├── .gitignore
-├── README.md               # 本文档
-└── run.sh                  # 启动脚本
-```
-
-## 📄 许可证
-
-本项目基于原项目进行修改，仅供个人学习和娱乐用途。
+项目基于原项目进行修改，仅供个人学习和娱乐用途。原项目地址：[CassiopeiaCode/TenCyclesofFate](https://github.com/CassiopeiaCode/TenCyclesofFate)。

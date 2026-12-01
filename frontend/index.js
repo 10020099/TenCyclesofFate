@@ -1,11 +1,17 @@
 // --- Constants ---
 const API_BASE_URL = "/api";
+const MAX_MODIFIER_MESSAGE_BYTES = 2 * 1024 * 1024;
 
 // --- State Management ---
 const appState = {
     gameState: null,
     lastRollEventId: null,
 };
+
+let characterEditor = null;
+let modifierWasActive = false;
+let modifierSavePending = null;
+let modifierSaveTimer = null;
 
 // --- Smooth Scroll State ---
 const scrollState = {
@@ -23,6 +29,11 @@ const DOMElements = {
     loginError: document.getElementById('login-error'),
     loginKeyInput: document.getElementById('login-key-input'),
     loginButton: document.getElementById('login-button'),
+    createAccountButton: document.getElementById('create-account-button'),
+    recoveryKeyPanel: document.getElementById('recovery-key-panel'),
+    recoveryKey: document.getElementById('recovery-key'),
+    copyRecoveryKeyButton: document.getElementById('copy-recovery-key-button'),
+    enterGameButton: document.getElementById('enter-game-button'),
     logoutButton: document.getElementById('logout-button'),
     fullscreenButton: document.getElementById('fullscreen-button'),
     narrativeWindow: document.getElementById('narrative-window'),
@@ -39,21 +50,51 @@ const DOMElements = {
     rollResultDisplay: document.getElementById('roll-result-display'),
     rollOutcome: document.getElementById('roll-outcome'),
     rollValue: document.getElementById('roll-value'),
-    // 修改器相关
-    modifierToggleButton: document.getElementById('modifier-toggle-button'),
+    // 浮生手册与测试工具
+    guideToggleButton: document.getElementById('guide-toggle-button'),
+    guideHeaderButton: document.getElementById('guide-header-button'),
+    modifierModeBadge: document.getElementById('modifier-mode-badge'),
     modifierPanel: document.getElementById('modifier-panel'),
     modifierClose: document.getElementById('modifier-close'),
+    guidePhase: document.getElementById('guide-phase'),
+    guideOpportunities: document.getElementById('guide-opportunities'),
+    guideCharacter: document.getElementById('guide-character'),
+    guideSpiritStones: document.getElementById('guide-spirit-stones'),
+    guideStatusHint: document.getElementById('guide-status-hint'),
+    guideNextTitle: document.getElementById('guide-next-title'),
+    guideNextCopy: document.getElementById('guide-next-copy'),
+    guideStartButton: document.getElementById('guide-start-button'),
+    modifierTools: document.getElementById('modifier-tools'),
     modifierApply: document.getElementById('modifier-apply'),
     modOpportunities: document.getElementById('mod-opportunities'),
     modInTrial: document.getElementById('mod-in-trial'),
     modDailySuccess: document.getElementById('mod-daily-success'),
     modPunishment: document.getElementById('mod-punishment'),
     modProcessing: document.getElementById('mod-processing'),
-    modCurrentLife: document.getElementById('mod-current-life'),
+    modifierEntry: document.getElementById('modifier-entry'),
+    characterEditor: document.getElementById('character-editor'),
+    characterCreate: document.getElementById('character-create'),
+    characterClear: document.getElementById('character-clear'),
+    characterRestoreHealth: document.getElementById('character-restore-health'),
+    modifierFeedback: document.getElementById('modifier-feedback'),
 };
 
 // --- API Client ---
 const api = {
+    async register() {
+        const response = await fetch(`${API_BASE_URL}/register`, {
+            method: 'POST',
+            credentials: 'include',
+        });
+        if (response.status === 409) {
+            throw new Error('此浏览器已经有登录身份。请先登出后再创建新身份。');
+        }
+        if (!response.ok) {
+            const err = await response.json();
+            throw new Error(err.detail || '创建身份失败');
+        }
+        return response.json();
+    },
     async login(key) {
         const response = await fetch(`${API_BASE_URL}/login`, {
             method: 'POST',
@@ -79,6 +120,7 @@ const api = {
         return response.json();
     },
     async logout() {
+        socketManager.disconnect();
         await fetch(`${API_BASE_URL}/logout`, { method: 'POST', credentials: 'include' });
         window.location.href = '/';
     }
@@ -87,7 +129,11 @@ const api = {
 // --- WebSocket Manager ---
 const socketManager = {
     socket: null,
+    reconnectTimer: null,
+    stopped: false,
     connect() {
+        this.stopped = false;
+        clearTimeout(this.reconnectTimer);
         return new Promise((resolve, reject) => {
             if (this.socket && this.socket.readyState === WebSocket.OPEN) {
                 resolve();
@@ -99,7 +145,12 @@ const socketManager = {
             this.socket = new WebSocket(wsUrl);
             this.socket.binaryType = 'arraybuffer';
 
-            this.socket.onopen = () => { console.log("WebSocket established."); resolve(); };
+            this.socket.onopen = () => {
+                console.log("WebSocket established.");
+                showLoading(false);
+                if (appState.gameState) render();
+                resolve();
+            };
             this.socket.onmessage = (event) => {
                 let message;
                 if (event.data instanceof ArrayBuffer) {
@@ -119,6 +170,7 @@ const socketManager = {
                         appState.gameState = message.data;
                         checkAndShowRollEvent();
                         render();
+                        verifyModifierSave();
                         break;
                     case 'patch':
                         if (appState.gameState && message.patch) {
@@ -133,13 +185,28 @@ const socketManager = {
                         }
                         break;
                     case 'error':
-                        alert(`WebSocket Error: ${message.detail}`);
+                        if (modifierSavePending) finishModifierSave(false, message.detail);
+                        else alert(message.detail || '操作未完成，请重试。');
                         break;
                 }
             };
-            this.socket.onclose = () => { console.log("Reconnecting..."); showLoading(true); setTimeout(() => this.connect(), 5000); };
+            this.socket.onclose = (event) => {
+                if (modifierSavePending) finishModifierSave(false, event.code === 1009
+                    ? '资料过大，连接已关闭；请减少角色资料后重试。'
+                    : '连接已中断，尚未确认保存。重新连接后请核对修改。');
+                if (this.stopped) return;
+                console.log("Reconnecting...");
+                showLoading(true);
+                this.reconnectTimer = setTimeout(() => this.connect().catch(() => {}), 5000);
+            };
             this.socket.onerror = (error) => { console.error("WebSocket error:", error); DOMElements.loginError.textContent = '无法连接。'; reject(error); };
         });
+    },
+    disconnect() {
+        this.stopped = true;
+        clearTimeout(this.reconnectTimer);
+        if (this.socket) this.socket.close(1000, 'logout');
+        this.socket = null;
     },
     sendAction(action) {
         if (this.socket && this.socket.readyState === WebSocket.OPEN) {
@@ -151,9 +218,9 @@ const socketManager = {
     sendModifierUpdate(stateData) {
         if (this.socket && this.socket.readyState === WebSocket.OPEN) {
             this.socket.send(JSON.stringify({ action: "__modifier_update__", state_data: stateData }));
-        } else {
-            alert("连接已断开，请刷新。");
+            return true;
         }
+        return false;
     }
 };
 
@@ -251,9 +318,9 @@ function showLoading(isLoading) {
     DOMElements.startTrialButton.disabled = buttonsDisabled;
     
     if (buttonsDisabled && appState.gameState) {
-        DOMElements.actionButton.textContent = '⏳';
+        DOMElements.actionButton.textContent = '推演中…';
     } else {
-        DOMElements.actionButton.textContent = '定';
+        DOMElements.actionButton.textContent = '发送';
     }
 }
 
@@ -281,37 +348,92 @@ function render() {
         smoothScrollToBottom(DOMElements.narrativeWindow, 150);
     }
     
-    const { is_in_trial, daily_success_achieved, opportunities_remaining, modifier_mode } = appState.gameState;
+    const { is_in_trial, daily_success_achieved, opportunities_remaining } = appState.gameState;
+    const modifier_mode = appState.gameState.username === 'god' && appState.gameState.modifier_allowed === true && appState.gameState.modifier_mode === true;
+    const isGod = appState.gameState.username === 'god' && appState.gameState.modifier_allowed === true;
     DOMElements.actionInput.parentElement.classList.toggle('hidden', !(is_in_trial || daily_success_achieved || opportunities_remaining < 0));
     const startButton = DOMElements.startTrialButton;
     startButton.classList.toggle('hidden', is_in_trial || daily_success_achieved || opportunities_remaining < 0);
 
     if (daily_success_achieved) {
-         startButton.textContent = "今日功德圆满";
-         startButton.disabled = true;
+        startButton.textContent = "今日功德圆满";
+        startButton.disabled = true;
     } else if (opportunities_remaining <= 0) {
         startButton.textContent = "机缘已尽";
         startButton.disabled = true;
     } else {
-        if (opportunities_remaining === 10) {
-            startButton.textContent = "开始第一次试炼";
-        } else {
-            startButton.textContent = "开启下一次试炼";
-        }
+        startButton.textContent = opportunities_remaining === 10 ? "开始第一次试炼" : "开启下一次试炼";
         startButton.disabled = appState.gameState.is_processing;
     }
 
-    // --- 修改器 UI 状态 ---
-    if (modifier_mode) {
-        DOMElements.modifierToggleButton.classList.remove('hidden');
-        // 修改器模式下，解除所有限制
-        DOMElements.actionInput.parentElement.classList.remove('hidden');
+    // The entire panel is gated by the authenticated god account AND command activation.
+    DOMElements.modifierEntry.classList.toggle('hidden', !modifier_mode);
+    DOMElements.guideHeaderButton.classList.toggle('hidden', !modifier_mode);
+    DOMElements.modifierModeBadge.classList.toggle('hidden', !modifier_mode);
+    DOMElements.modifierTools.classList.toggle('hidden', !modifier_mode);
+    DOMElements.actionInput.parentElement.classList.toggle('hidden', !(is_in_trial || daily_success_achieved || opportunities_remaining < 0) && !isGod);
+    if (isGod) {
         DOMElements.actionInput.disabled = appState.gameState.is_processing;
         DOMElements.actionButton.disabled = appState.gameState.is_processing;
-    } else {
-        DOMElements.modifierToggleButton.classList.add('hidden');
-        DOMElements.modifierPanel.classList.add('hidden');
     }
+
+    renderGuideState();
+
+    DOMElements.guideStartButton.classList.toggle('hidden', is_in_trial || daily_success_achieved || opportunities_remaining <= 0);
+    DOMElements.guideStartButton.disabled = !!appState.gameState.is_processing;
+    DOMElements.guideStartButton.textContent = opportunities_remaining === 10 ? '开始第一场梦 →' : '开启下一场梦 →';
+    DOMElements.guideNextTitle.textContent = daily_success_achieved
+        ? '今日旅程已圆满'
+        : opportunities_remaining <= 0
+            ? '今日机缘已用尽'
+            : is_in_trial
+                ? '这一世仍在继续'
+                : opportunities_remaining === 10
+                    ? '准备好时，开启第一场梦'
+                    : '可以开启下一场梦';
+    DOMElements.guideNextCopy.textContent = daily_success_achieved
+        ? '本日试炼已结束，梦境进度会保留。'
+        : opportunities_remaining <= 0
+            ? '剩余机缘为零，暂时无法开启新的一世。'
+            : is_in_trial
+                ? '在故事输入框描述你想做的事；关键行动会自动判定。'
+                : '开启新一世会消耗一道机缘；进入之后，你就可以自由描述行动。';
+    document.getElementById('guide-quick-actions-section').classList.toggle('hidden', !is_in_trial);
+    if (modifier_mode && !modifierWasActive) openModifierPanel();
+    if (!modifier_mode && !DOMElements.modifierPanel.classList.contains('hidden')) closeModifierPanel();
+    modifierWasActive = modifier_mode;
+}
+
+function renderGuideState() {
+    const state = appState.gameState;
+    if (!state) return;
+    const life = state.current_life && typeof state.current_life === 'object' ? state.current_life : null;
+    const opportunities = Number.isFinite(Number(state.opportunities_remaining)) ? Number(state.opportunities_remaining) : 0;
+    const phase = state.is_processing
+        ? '天道推演中'
+        : state.daily_success_achieved
+            ? '今日已圆满'
+            : state.is_in_trial
+                ? '轮回进行中'
+                : opportunities <= 0
+                    ? '机缘已用尽'
+                    : '静候新梦';
+    const hint = state.is_processing
+        ? '天道正在推演你的行动，请稍候片刻。'
+        : state.daily_success_achieved
+            ? '本日试炼已结束；登出或关闭页面都不会删除存档。'
+            : state.is_in_trial
+                ? '这一世仍在继续。可以自由叙述行动，也可以先选一条快捷灵感。'
+                : opportunities <= 0
+                    ? '今日剩余机缘为零；已有存档会保留，之后仍可登录查看。'
+                    : '已有梦境会自动保存；每开启一世消耗一道机缘，其余时候可自由安排。';
+    const name = life && typeof life['姓名'] === 'string' ? life['姓名'] : (state.is_in_trial ? '本世旅人' : '尚未入梦');
+    const stones = life && life['灵石'] !== undefined && life['灵石'] !== null ? String(life['灵石']) : '—';
+    DOMElements.guidePhase.textContent = phase;
+    DOMElements.guideOpportunities.textContent = String(Math.max(0, opportunities));
+    DOMElements.guideCharacter.textContent = name;
+    DOMElements.guideSpiritStones.textContent = stones;
+    DOMElements.guideStatusHint.textContent = hint;
 }
 
 function renderValue(container, value, level = 0) {
@@ -384,29 +506,34 @@ function renderRollEvent(rollEvent) {
 
 // --- Modifier Panel ---
 function openModifierPanel() {
-    if (!appState.gameState) return;
-    // 同步当前状态到面板
-    DOMElements.modOpportunities.value = appState.gameState.opportunities_remaining || 0;
-    DOMElements.modInTrial.checked = !!appState.gameState.is_in_trial;
-    DOMElements.modDailySuccess.checked = !!appState.gameState.daily_success_achieved;
-    DOMElements.modPunishment.checked = false;
-    DOMElements.modProcessing.checked = false;
-    // 填充 current_life JSON
-    if (appState.gameState.current_life) {
-        DOMElements.modCurrentLife.value = JSON.stringify(appState.gameState.current_life, null, 2);
-    } else {
-        DOMElements.modCurrentLife.value = '';
-        DOMElements.modCurrentLife.placeholder = '角色不在试炼中时为空...';
+    if (!canUseModifier()) return;
+    renderGuideState();
+    if (canUseModifier()) {
+        DOMElements.modOpportunities.value = appState.gameState.opportunities_remaining ?? 0;
+        DOMElements.modInTrial.checked = !!appState.gameState.is_in_trial;
+        DOMElements.modDailySuccess.checked = !!appState.gameState.daily_success_achieved;
+        DOMElements.modPunishment.checked = false;
+        DOMElements.modProcessing.checked = false;
+        characterEditor = CharacterEditor.mount(DOMElements.characterEditor, appState.gameState.current_life);
+        DOMElements.modifierFeedback.textContent = '';
+        DOMElements.modifierApply.disabled = false;
     }
     DOMElements.modifierPanel.classList.remove('hidden');
+    DOMElements.modifierPanel.setAttribute('aria-hidden', 'false');
+    document.body.classList.add('guide-open');
+    DOMElements.modifierClose.focus();
 }
 
 function closeModifierPanel() {
     DOMElements.modifierPanel.classList.add('hidden');
+    DOMElements.modifierPanel.setAttribute('aria-hidden', 'true');
+    document.body.classList.remove('guide-open');
+    if (!DOMElements.guideHeaderButton.classList.contains('hidden')) DOMElements.guideHeaderButton.focus();
+    else DOMElements.actionInput.focus();
 }
 
 function applyModifierChanges() {
-    if (!appState.gameState) return;
+    if (!canUseModifier() || modifierSavePending) return;
     const stateData = {};
     
     const newOpportunities = parseInt(DOMElements.modOpportunities.value, 10);
@@ -425,30 +552,47 @@ function applyModifierChanges() {
     if (DOMElements.modProcessing.checked) {
         stateData.is_processing = false;
     }
-    // current_life JSON 编辑
-    const lifeText = DOMElements.modCurrentLife.value.trim();
-    if (lifeText) {
-        try {
-            const newLife = JSON.parse(lifeText);
-            // 只有内容变化了才提交
-            if (JSON.stringify(newLife) !== JSON.stringify(appState.gameState.current_life)) {
-                stateData.current_life = newLife;
-            }
-        } catch (e) {
-            alert('current_life JSON 格式错误，请检查！\n\n' + e.message);
-            return;
-        }
-    } else if (appState.gameState.current_life !== null) {
-        // 清空了 textarea，设为 null
-        stateData.current_life = null;
-    }
+    try {
+        if (characterEditor?.draft.dirty) stateData.current_life = characterEditor.getValue();
+    } catch (error) { DOMElements.modifierFeedback.textContent = error.message; return; }
 
-    if (Object.keys(stateData).length > 0) {
-        socketManager.sendModifierUpdate(stateData);
-        closeModifierPanel();
-    } else {
-        alert("没有检测到任何修改。");
+    if (Object.keys(stateData).length === 0) {
+        DOMElements.modifierFeedback.textContent = '没有新的修改。';
+        return;
     }
+    const payload = JSON.stringify({ action: '__modifier_update__', state_data: stateData });
+    if (new TextEncoder().encode(payload).byteLength > MAX_MODIFIER_MESSAGE_BYTES) {
+        DOMElements.modifierFeedback.textContent = '角色资料超过单次保存上限 2 MiB，请减少故事事件或分批调整。';
+        return;
+    }
+    modifierSavePending = stateData;
+    DOMElements.modifierApply.disabled = true;
+    DOMElements.modifierFeedback.textContent = '正在保存，请稍候…';
+    if (!socketManager.sendModifierUpdate(stateData)) { finishModifierSave(false, '连接已断开，请重连后保存。'); return; }
+    modifierSaveTimer = setTimeout(() => finishModifierSave(false, '尚未收到保存确认，请检查连接后重试。'), 15000);
+}
+
+function canUseModifier() {
+    return appState.gameState?.username === 'god' && appState.gameState.modifier_allowed === true && appState.gameState.modifier_mode === true;
+}
+function verifyModifierSave() {
+    if (!modifierSavePending) return;
+    const same = (a, b) => {
+        if (a === b) return true;
+        if (a == null || b == null || typeof a !== 'object' || typeof b !== 'object') return false;
+        const keys = Object.keys(a);
+        return keys.length === Object.keys(b).length && keys.every(key => Object.prototype.hasOwnProperty.call(b, key) && same(a[key], b[key]));
+    };
+    if (Object.entries(modifierSavePending).every(([key, value]) => same(appState.gameState[key], value))) finishModifierSave(true, '已保存。角色与存档已更新。');
+}
+function finishModifierSave(success, message) {
+    clearTimeout(modifierSaveTimer);
+    const submitted = modifierSavePending;
+    modifierSavePending = null;
+    DOMElements.modifierApply.disabled = false;
+    DOMElements.modifierFeedback.textContent = message;
+    if (success && characterEditor && submitted && Object.prototype.hasOwnProperty.call(submitted, 'current_life') &&
+        JSON.stringify(characterEditor.draft.snapshot()) === JSON.stringify(submitted.current_life)) characterEditor.draft.dirty = false;
 }
 
 // --- Fullscreen Management ---
@@ -482,6 +626,25 @@ function handleAction(actionOverride = null) {
 
     DOMElements.actionInput.value = '';
     socketManager.sendAction(action);
+}
+
+async function handleCreateAccount() {
+    DOMElements.loginError.textContent = '';
+    DOMElements.recoveryKeyPanel.classList.add('hidden');
+    DOMElements.createAccountButton.disabled = true;
+    DOMElements.createAccountButton.textContent = '正在创建...';
+    try {
+        const result = await api.register();
+        DOMElements.recoveryKey.textContent = result.recovery_key;
+        DOMElements.recoveryKeyPanel.classList.remove('hidden');
+        DOMElements.enterGameButton.classList.remove('hidden');
+        DOMElements.loginError.textContent = '请先保存恢复密钥，再进入游戏。';
+    } catch (error) {
+        DOMElements.loginError.textContent = error.message || '创建身份失败，请重试。';
+    } finally {
+        DOMElements.createAccountButton.disabled = false;
+        DOMElements.createAccountButton.textContent = '创建新身份';
+    }
 }
 
 async function handleLogin() {
@@ -543,11 +706,58 @@ function init() {
     // Login event listeners
     DOMElements.loginButton.addEventListener('click', handleLogin);
     DOMElements.loginKeyInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') handleLogin(); });
+    DOMElements.createAccountButton.addEventListener('click', handleCreateAccount);
+    DOMElements.enterGameButton.addEventListener('click', () => initializeGame());
+    DOMElements.copyRecoveryKeyButton.addEventListener('click', async () => {
+        try {
+            await navigator.clipboard.writeText(DOMElements.recoveryKey.textContent);
+            DOMElements.copyRecoveryKeyButton.textContent = '已复制';
+            setTimeout(() => DOMElements.copyRecoveryKeyButton.textContent = '复制恢复密钥', 2000);
+        } catch (_) {
+            DOMElements.loginError.textContent = '无法自动复制，请手动选择并保存上方密钥。';
+        }
+    });
 
-    // Modifier event listeners
-    DOMElements.modifierToggleButton.addEventListener('click', openModifierPanel);
+    // 游玩手册：初学者引导、快捷灵感；测试工具仍由 /修改器 后门控制。
+    DOMElements.guideToggleButton.addEventListener('click', openModifierPanel);
+    DOMElements.guideHeaderButton.addEventListener('click', openModifierPanel);
     DOMElements.modifierClose.addEventListener('click', closeModifierPanel);
     DOMElements.modifierApply.addEventListener('click', applyModifierChanges);
+    DOMElements.characterCreate.addEventListener('click', () => {
+        if (!canUseModifier() || !characterEditor) return;
+        if (appState.gameState.current_life && !window.confirm('创建默认角色资料会替换面板中现有内容，保存后生效。继续吗？')) return;
+        characterEditor.create();
+        DOMElements.modifierFeedback.textContent = '角色资料已建立在面板中，点击保存后生效。';
+    });
+    DOMElements.characterClear.addEventListener('click', () => {
+        if (!canUseModifier() || !characterEditor || !window.confirm('清空当前角色资料？点击保存后才会生效。')) return;
+        characterEditor.clear();
+        DOMElements.modifierFeedback.textContent = '已在面板中清空角色资料，点击保存后生效。';
+    });
+    DOMElements.characterRestoreHealth.addEventListener('click', () => {
+        if (!canUseModifier() || !characterEditor) return;
+        try { characterEditor.restoreHealth(); DOMElements.modifierFeedback.textContent = '生命值已填满，点击保存后生效。'; }
+        catch (error) { DOMElements.modifierFeedback.textContent = error.message; }
+    });
+    DOMElements.guideStartButton.addEventListener('click', () => {
+        closeModifierPanel();
+        handleAction('开始试炼');
+    });
+    document.querySelectorAll('[data-guide-action]').forEach(button => {
+        button.addEventListener('click', () => {
+            const suggestion = button.getAttribute('data-guide-action');
+            if (!suggestion || !appState.gameState?.is_in_trial) return;
+            DOMElements.actionInput.value = suggestion;
+            closeModifierPanel();
+            DOMElements.actionInput.focus();
+        });
+    });
+    DOMElements.modifierPanel.addEventListener('click', event => {
+        if (event.target === DOMElements.modifierPanel) closeModifierPanel();
+    });
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && !DOMElements.modifierPanel.classList.contains('hidden')) closeModifierPanel();
+    });
 }
 
 // --- Start the App ---
