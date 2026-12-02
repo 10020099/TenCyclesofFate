@@ -2,7 +2,7 @@
 
 《浮生十梦》是一款由大型语言模型驱动的沉浸式文字冒险游戏。玩家在每一世的选择、天命判定与“破碎虚空”的取舍，共同决定故事走向。
 
-> 项目从 `CassiopeiaCode/TenCyclesofFate` 本地化重构而来。当前推荐后端已重写为 Go；旧 Python 后端保留在 `backend/app/` 作为迁移对照，不再是 `run.sh` 的默认启动路径。Docker 镜像及其 CI 暂未迁移到 Go。
+> 项目从 `CassiopeiaCode/TenCyclesofFate` 本地化重构而来。Go 是当前默认后端；旧 Python 后端保留在 `backend/app/` 作为迁移对照。Docker 镜像同样运行 Go 后端。
 
 ## 当前架构
 
@@ -39,12 +39,22 @@
 
 恢复密钥是 bearer credential：能拿到密钥的人就能登录对应存档，请勿公开或提交到仓库。若旧 Python 版 `game_data/sessions/` 或根目录 `game_data.json` 存在，Go 后端启动时会尝试导入并保留原文件；导入的老玩家仍可用原密钥登录。新版本存档写入 `game_data/game.db`。
 
-## 游戏行为与测试后门
+### Docker
+
+```sh
+docker pull ghcr.io/10020099/tencyclesoffate:latest
+docker run --detach --name ten-cycles-of-fate \\
+  --publish 8000:8000 \\
+  --mount type=volume,src=ten-cycles-data,dst=/app/game_data \\
+  --env OPENAI_API_KEY="your_api_key" \\
+  ghcr.io/10020099/tencyclesoffate:latest
+```
+
+存档保存在 `ten-cycles-data` 卷中。可按需设置 `OPENAI_BASE_URL`、`OPENAI_MODEL`、`OPENAI_MODEL_CHEAT_CHECK` 及可选的图片生成环境变量。容器监听 `8000` 端口。
+
+## 游戏行为
 
 - 已有存档会继续保留并恢复；不会因为跨日登录自动清空。玩家可以自行决定何时继续游戏。
-- 修改器仅允许数据库中用户名**精确为 `god`** 的账号使用。`god` 必须在行动框发送 `/修改器` 后才出现整个面板及入口，再次发送会关闭。普通账号发送命令或直接伪造 WebSocket 修改请求均被服务端拒绝。
-- `god` 是服务端保留账号，普通注册不能申领此用户名。管理员在服务器本地执行 `go run . -create-god`，使用当前 `GAME_DATABASE` 创建账号并显示一次随机恢复密钥；重复执行不会重置既有密钥。用该密钥正常登录即可。旧存档中的角色姓名和模型输出都不能授予权限。
-- 角色资料通过文字框、数值框、开关、属性分组与物品列表编辑，支持新增/移除字段与列表项目、一键回满生命；不会展示原始 JSON。点击“保存测试修改”并收到服务端确认后才显示成功。
 - Go 版本不执行 Python 脚本。`backend/app/` 下的旧实现暂时保留以便核对提示词及迁移行为。
 
 ## 开发验证
@@ -56,7 +66,7 @@ go vet ./...
 node --test scripts/*.test.cjs
 ```
 
-当前测试覆盖密钥发放与验证、恢复登录、存档续用、gzip WebSocket 多连接、修改器后门、状态更新保护、AI JSON 解析、mock AI 驱动的开局/掷骰/结算，以及嵌入式页面。
+当前测试覆盖身份创建与恢复、存档续用、gzip WebSocket 多连接、状态更新保护、AI JSON 解析、mock AI 驱动的开局/掷骰/结算，以及嵌入式页面。
 
 ## 边界处理
 

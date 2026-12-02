@@ -1,37 +1,26 @@
-# ==========================================
-# 《浮生十梦》Docker 镜像构建
-# ==========================================
+# Build the Go service and embed the frontend and prompts into the binary.
+FROM golang:1.23-alpine AS build
 
-FROM python:3.11-slim
-
-# 设置工作目录为项目根目录
-WORKDIR /app
-
-# 安装系统依赖（如有需要）
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    && rm -rf /var/lib/apt/lists/*
-
-# 先复制依赖文件，利用 Docker 层缓存
-COPY backend/requirements.txt backend/requirements.txt
-RUN pip install --no-cache-dir -r backend/requirements.txt
-
-# 复制项目代码
-COPY backend/ backend/
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY *.go ./
 COPY frontend/ frontend/
+COPY backend/app/prompts/ backend/app/prompts/
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/tencycles-of-fate . \
+    && mkdir -p /out/game_data
 
-# 创建数据持久化目录
-RUN mkdir -p /app/game_data
+# Small, non-root runtime image. Keep game data in a separately mountable directory.
+FROM gcr.io/distroless/static-debian12:nonroot
 
-# 暴露端口
+WORKDIR /app
+COPY --from=build --chown=65532:65532 /out/tencycles-of-fate /app/tencycles-of-fate
+COPY --from=build --chown=65532:65532 /out/game_data /app/game_data
+
+ENV HOST=0.0.0.0 \
+    PORT=8000 \
+    GAME_DATABASE=/app/game_data/game.db
+
+VOLUME ["/app/game_data"]
 EXPOSE 8000
-
-# 数据卷：游戏存档 + 数据库 + 环境配置
-VOLUME ["/app/game_data", "/app/backend/.env"]
-
-# 设置环境变量默认值
-ENV HOST=0.0.0.0
-ENV PORT=8000
-ENV UVICORN_RELOAD=false
-
-# 启动命令
-CMD ["python", "-m", "uvicorn", "backend.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+ENTRYPOINT ["/app/tencycles-of-fate"]

@@ -3,11 +3,17 @@ name: Build and Push Docker Image
 on:
   push:
     branches: [main, master]
-  workflow_dispatch:  # 支持手动触发
+    paths-ignore:
+      - '**/*.md'
+  workflow_dispatch:
+
+concurrency:
+  group: docker-publish-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
+  IMAGE_NAME: 10020099/tencyclesoffate
 
 jobs:
   build-and-push:
@@ -55,14 +61,6 @@ jobs:
           echo "version=$NEXT_VERSION" >> $GITHUB_OUTPUT
           echo "📦 Next version: $NEXT_VERSION"
 
-      # 3. 创建 Git Tag
-      - name: Create and push tag
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag ${{ steps.version.outputs.version }}
-          git push origin ${{ steps.version.outputs.version }}
-
       # 4. 登录 GitHub Container Registry
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -85,8 +83,37 @@ jobs:
             type=raw,value=${{ steps.version.outputs.version }}
             type=raw,value=latest
 
-      # 7. 构建并推送镜像
-      - name: Build and push Docker image
+      # Build the image before publishing a registry tag or Git tag.
+      - name: Build and tag Docker image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: false
+          load: true
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:ci-${{ github.sha }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test Go container
+        run: |
+          docker run --detach --name ten-cycles-smoke \
+            --publish 127.0.0.1:18000:8000 \
+            --env OPENAI_API_KEY=ci-placeholder \
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:ci-${{ github.sha }}
+          trap 'docker rm --force ten-cycles-smoke >/dev/null 2>&1 || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:18000/api/healthz >/dev/null; then
+              echo 'Go Docker image health check passed.'
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs ten-cycles-smoke
+          echo 'Go Docker image failed to start or answer health checks.' >&2
+          exit 1
+
+      - name: Push validated Docker image
         uses: docker/build-push-action@v5
         with:
           context: .
@@ -94,4 +121,12 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+
+      - name: Create and push Git version tag
+        env:
+          VERSION_TAG: ${{ steps.version.outputs.version }}
+        run: |
+          git config user.name "${{ github.actor }}"
+          git config user.email "${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com"
+          git tag "$VERSION_TAG" "$GITHUB_SHA"
+          git push origin "refs/tags/$VERSION_TAG"
